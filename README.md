@@ -40,27 +40,26 @@ A Rust transaction indexer and Ethereum JSON-RPC caching proxy for the [RISE Tes
                           │  └────────────┘ └─────────┘ │
                           └─────────────────────────────┘
                                          │
-                          ┌──────────────┴──────────────┐
-                          │   Prometheus Metrics (:9090) │
-                          │   cache hits/misses, errors, │
-                          │   blocks indexed, RPC counts  │
-                          └──────────────────────────────┘
 ```
 
 ## Project Structure
 
 ```
 src/
-├── main.rs          # Entry: config → logging → metrics → DB → indexer → RPC + graceful shutdown
-├── config.rs        # Strongly-typed CLI/env config via clap (15+ tunable params)
+├── main.rs          # Entry: config → logging → DB → indexer → RPC server + graceful shutdown
+├── config.rs        # Strongly-typed CLI/env config via clap (10 tunable params)
 ├── error.rs         # Typed error hierarchy (thiserror) with JSON-RPC error codes
 ├── db.rs            # r2d2 connection pool, batch inserts, state persistence, stats
 ├── upstream.rs      # HTTP client with exponential-backoff retry, gzip, connection pooling
 ├── indexer.rs       # Shreds WebSocket indexer + backfiller + on-demand fetch-and-cache helpers
-├── rpc.rs           # Axum router, request-id tracing, JSON-RPC dispatch
+├── rpc.rs           # Axum router, JSON-RPC dispatch, transparent proxy
 ├── types.rs         # JSON-RPC protocol types + internal indexed record types
-└── telemetry.rs     # Prometheus exporter setup
+└── lib.rs           # Module re-exports for integration tests
 tests/
+├── db_test.rs       # 28 database tests
+├── error_test.rs    # 13 error handling tests
+├── indexer_test.rs  # 22 shreds WebSocket + indexing tests
+├── types_test.rs    # 26 JSON-RPC types tests
 └── verify.sh        # Smoke-test script against a running server
 ```
 
@@ -78,7 +77,7 @@ tests/
 | **Exponential backoff retry** | Upstream transient failures don't crash the indexer. Configurable max retries. |
 | **State persistence** | `indexer_state` table tracks `last_indexed_block` — survives restarts, no duplicate work. |
 | **Graceful shutdown** | SIGINT/SIGTERM handling. In-flight requests complete before exit. |
-| **Prometheus metrics** | Production observability: cache hit ratio, upstream errors, indexing rate. |
+| **Structured logging** | `tracing` with `text` or `json` format. Log level via `RUST_LOG`. |
 
 ## Prerequisites
 
@@ -100,8 +99,7 @@ cargo build --release
   --db-path ./data/index.db \
   --upstream-url https://testnet.riselabs.xyz \
   --db-pool-size 16 \
-  --backfill-depth 1000 \
-  --metrics-port 9090
+  --backfill-depth 1000
 ```
 
 All flags can also be set via environment variables:
@@ -112,6 +110,7 @@ DB_PATH=./data/index.db \
 UPSTREAM_RPC_URL=https://testnet.riselabs.xyz \
 DB_POOL_SIZE=16 \
 BACKFILL_DEPTH=1000 \
+LOG_FORMAT=text \
 RUST_LOG=rise_indexer=info,tower_http=info \
 ./target/release/rise-indexer
 ```
@@ -124,7 +123,7 @@ docker compose up -d
 
 # Or standalone
 docker build -t rise-indexer .
-docker run -p 8545:8545 -p 9090:9090 -v indexer-data:/data rise-indexer
+docker run -p 8545:8545 -v indexer-data:/data rise-indexer
 ```
 
 ## Configuration Reference
@@ -140,7 +139,6 @@ docker run -p 8545:8545 -p 9090:9090 -v indexer-data:/data rise-indexer
 | `--backfill-delay-ms` | `BACKFILL_DELAY_MS` | `200` | Rate limit between backfill blocks |
 | `--backfill-startup-delay-secs` | `BACKFILL_STARTUP_DELAY_SECS` | `5` | Delay before backfill starts |
 | `--db-pool-size` | `DB_POOL_SIZE` | `8` | SQLite connection pool size |
-| `--metrics-port` | `METRICS_PORT` | `9090` | Prometheus port (0 = disabled) |
 | `--log-format` | `LOG_FORMAT` | `text` | `text` or `json` |
 
 ## Endpoints
@@ -173,20 +171,6 @@ Standard Ethereum JSON-RPC. Cached methods:
 }
 ```
 
-### Prometheus Metrics (GET :9090/metrics)
-
-Key metrics:
-- `rpc_requests_total{method}` — request count per JSON-RPC method
-- `rpc_errors_total{method}` — error count per method
-- `db_cache_hits{type}` — cache hit count (transaction/receipt)
-- `db_cache_misses{type}` — cache miss count
-- `db_writes_total{table}` — write count per table
-- `upstream_rpc_calls_total{method}` — upstream calls
-- `upstream_rpc_errors_total{method}` — upstream failures
-- `indexer_blocks_indexed_total` — total blocks indexed
-- `indexer_txs_indexed_total` — total transactions indexed
-- `indexer_head_block` (gauge) — latest indexed block number
-
 ## Quick Verification
 
 ```bash
@@ -213,9 +197,6 @@ curl -s -X POST http://localhost:8545 \
 
 # 5. Check indexer stats
 curl -s http://localhost:8545/stats | jq .
-
-# 6. Check Prometheus metrics
-curl -s http://localhost:9090/metrics | grep -E "cache_hits|cache_misses|indexed"
 
 # Automated verification script:
 bash tests/verify.sh
@@ -252,5 +233,4 @@ Upstream transient failures use exponential backoff retry (configurable attempts
 ## Out of Scope (Per Requirements)
 
 - Reorg handling
-- Testing and benchmarking
-- Production monitoring dashboards (Grafana, etc.)
+- Production monitoring dashboards (Prometheus, Grafana, etc.)
