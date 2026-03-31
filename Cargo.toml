@@ -1,0 +1,53 @@
+[package]
+name = "rise-indexer"
+version = "0.1.0"
+edition = "2021"
+description = "RISE Testnet transaction indexer and Ethereum JSON-RPC caching proxy"
+authors = ["Anh Vu"]
+
+[dependencies]
+# Async runtime
+tokio = { version = "1", features = ["full", "signal"] }
+
+# HTTP server
+axum = { version = "0.7", features = ["json", "matched-path"] }
+tower-http = { version = "0.5", features = ["cors", "trace"] }
+
+# HTTP client
+reqwest = { version = "0.12", features = ["json", "gzip"] }
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Database
+rusqlite = { version = "0.31", features = ["bundled"] }
+r2d2 = "0.8"
+r2d2_sqlite = "0.24"
+
+# Config
+clap = { version = "4", features = ["derive", "env"] }
+
+# Error handling
+thiserror = "1"
+
+# Logging & tracing
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# WebSocket (shreds real-time streaming)
+tokio-tungstenite = { version = "0.23", features = ["native-tls"] }
+futures-util = "0.3"
+
+# Retry / backoff
+tokio-retry = "0.3"
+
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+codegen-units = 1
+
+[profile.dev]
+opt-level = 1

@@ -1,0 +1,18 @@
+version: "3.8"
+
+services:
+  rise-indexer:
+    build: .
+    ports:
+      - "8545:8545"   # JSON-RPC
+      - "9090:9090"   # Prometheus metrics
+    volumes:
+      - indexer-data:/data
+    environment:
+      - RUST_LOG=rise_indexer=info,tower_http=info
+      - UPSTREAM_RPC_URL=https://testnet.riselabs.xyz
+      - BACKFILL_DEPTH=1000
+    restart: unless-stopped
+
+volumes:
+  indexer-data:

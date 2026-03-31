@@ -1,0 +1,9 @@
+/target
+*.db
+*.db-wal
+*.db-shm
+.env
+.claude/
+*.log
+*.err
+*.ps1
