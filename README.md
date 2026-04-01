@@ -4,43 +4,49 @@ A Rust transaction indexer and Ethereum JSON-RPC caching proxy for the [RISE Tes
 
 ## Architecture
 
+The system has two sides working together at all times:
+
+**Write side — stay ahead of requests:**
+- A **Shreds WebSocket** subscribes to `eth_subscribe("shreds")` on the RISE node. Every ~10ms a batch of new transactions arrives and is written straight to SQLite. Full receipts are fetched from upstream in a background task (shred receipts are partial).
+- A **Backfiller** walks backward from the current head block, filling historical gaps at a configurable rate. Progress is saved to the DB so restarts pick up where they left off.
+
+**Read side — serve from cache:**
+- The **RPC Server** listens on port 8545 for standard Ethereum JSON-RPC calls.
+- For `eth_getTransactionByHash` and `eth_getTransactionReceipt` it checks SQLite first. A cache hit returns immediately with zero upstream calls. A cache miss fetches from upstream, stores the result, then responds.
+- Every other method is forwarded transparently to the upstream RISE node.
+
 ```
-                          ┌──────────────────────────────┐
-     Client Request ─────►│     RPC Server (:8545)       │
-                          │  ┌────────────────────────┐  │
-                          │  │ eth_getTransactionByHash│  │
-                          │  │ eth_getTransactionReceipt│ │
-                          │  │      ↓                   │ │
-                          │  │  SQLite Pool ──hit──► respond
-                          │  │      │miss               │ │
-                          │  │      ↓                   │ │
-                          │  │  UpstreamClient ──────► respond + index
-                          │  └────────────────────────┘  │
-                          │  ┌────────────────────────┐  │
-                          │  │ other methods           │  │
-                          │  │      ↓                   │ │
-                          │  │  transparent proxy ────► respond
-                          │  └────────────────────────┘  │
-                          └──────────────┬───────────────┘
-                                         │ on-demand indexing
-                                         ▼
-                                ┌─────────────────┐
-                                │  SQLite (WAL)   │◄── r2d2 pool
-                                │  + indexer_state │    batch inserts
-                                └────────┬────────┘
-                                         ▲
-                          ┌──────────────┴──────────────┐
-                          │         Indexer              │
-                          │  ┌────────────┐ ┌─────────┐ │
-                          │  │ Real-time  │ │Backfill │ │
-                          │  │ shreds     │ │scanner  │ │
-                          │  │ WebSocket  │ │(best    │ │
-                          │  │ ~10ms      │ │ effort) │ │
-                          │  │ latency    │ │         │ │
-                          │  └────────────┘ └─────────┘ │
-                          └─────────────────────────────┘
-                                         │
+  Your App
+     │
+     ▼
+RPC Server (:8545)
+     │
+     ├─ eth_getTransaction*  ──► SQLite cache ──hit──► return immediately
+     │   eth_getReceipt*             │
+     │                             miss
+     │                               │
+     │                               ▼
+     └─ all other methods ──► RISE Testnet (upstream)
+                                      │
+                              respond + store in cache
+
+                  ┌───────────────────────────────┐
+                  │  SQLite DB (WAL mode)          │
+                  │  transactions  │  receipts     │
+                  │  indexer_state (last block)    │
+                  └───────────────────────────────┘
+                          ▲               ▲
+             ┌────────────┘               └────────────┐
+    Shreds WebSocket                           Backfiller
+    (real-time, ~10ms)                   (historical, best-effort)
+    wss://testnet.riselabs.xyz/ws        head - depth → block 1
 ```
+
+**Why this design?**
+- Blockchain lookups are slow and rate-limited. A local cache answers in microseconds.
+- The WebSocket subscription means transactions are already in the DB before you ask for them.
+- The backfiller covers history the WebSocket never saw (it only delivers new blocks).
+- On-demand caching (cache miss → fetch → store) means even uncached queries enrich the DB for next time.
 
 ## Project Structure
 
